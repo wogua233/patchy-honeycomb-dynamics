@@ -1,0 +1,73 @@
+lattice:
+  nx: 24
+  ny: 24
+  a0: 1.0
+  boundary: periodic
+model:
+  model_version: patchy_1_2_angle_v3
+  k_s: 10.0
+  k_p: 1.0
+  epsilon_11: 1.0
+  epsilon_22: 1.5
+  epsilon_12: 0.25
+  kappa_mix: 0.0
+  sigma_1: 0.25
+  sigma_2: 0.25
+  r0: 1.0
+  r11: 1.10
+  r22: 0.90
+  enforce_physical_ordering: true
+  min_bond_length: 1.0e-8
+three_body_angle:
+  enabled: true
+  form: cosine_harmonic
+  theta0_deg: 120.0
+  k_angle: 1.0
+dynamics:
+  gamma_T: 1.0
+  gamma_R: 10.0
+  kBT: 0.0
+  dt: 1.0e-4
+  n_steps: 0
+  seed: 12345
+initial_condition:
+  displacement_mode: zero
+  orientation_mode: staggered_columnar_p2_matching
+  staggered_columnar_variant: 0
+  staggered_columnar_phase: 0
+  orientation_noise: 0.0
+relaxation:
+  force_tolerance: 1.0e-8
+  torque_tolerance: 1.0e-8
+  stages:
+    - name: positions_only
+      freeze_theta: true
+      max_steps: 100
+      dt_initial: 1.0e-5
+      dt_min: 1.0e-9
+      dt_max: 1.0e-3
+      adaptive_backtracking: true
+    - name: full_relaxation
+      freeze_theta: false
+      max_steps: 100
+      dt_initial: 1.0e-5
+      dt_min: 1.0e-9
+      dt_max: 1.0e-3
+      adaptive_backtracking: true
+hex_order:
+  threshold_W22: 0.8
+  threshold_W11: 0.8
+  threshold_Phex: 0.7
+loop_analysis:
+  threshold_W22: 0.8
+  require_channel_dominance: true
+output:
+  path: results/staggered_columnar_candidate.h5
+  save_every: 1
+  diagnostics_every: 1
+  checkpoint_every: 1
+performance:
+  backend: numpy
+  dtype: float64
+analysis:
+  structure_factor_every: 1

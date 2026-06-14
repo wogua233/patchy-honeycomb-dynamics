@@ -1,0 +1,70 @@
+lattice:
+  nx: 12
+  ny: 12
+  a0: 1.0
+  boundary: periodic
+model:
+  model_version: patchy_1_2_angle_v3
+  k_s: 20.0
+  k_p: 10.0
+  epsilon_11: 2.0
+  epsilon_22: 2.5
+  epsilon_12: 2.8
+  kappa_mix: 1.0
+  sigma_1: 0.25
+  sigma_2: 0.15
+  r0: 1.2
+  r11: 1.50
+  r22: 0.85
+  enforce_physical_ordering: true
+  min_bond_length: 1.0e-8
+three_body_angle:
+  enabled: true
+  form: cosine_harmonic
+  theta0_deg: 120.0
+  k_angle: 35.0
+  collect_angle_histogram: true
+dynamics:
+  gamma_T: 1.0
+  gamma_R: 0.7
+  kBT: 0.8
+  dt: 1.0e-4
+  n_steps: 10000
+  seed: 123
+  integrator: euler_maruyama
+  wrap_angles: true
+initial_condition:
+  displacement_mode: zero
+  displacement_std: 1.0e-3
+  orientation_mode: random_loop_matching
+  staggered_columnar_variant: 1
+  staggered_columnar_phase: 1
+  kinked_columnar_variant: 1
+  kinked_columnar_phase: 1
+  plaquette_color: 0
+  matching_seed: 123
+  matching_start_direction: 1
+  long_bond_direction: 0
+  orientation_noise: 0.05
+  theta_mean: 0.0
+  theta_std: 0.05
+output:
+  path: results/my_run.h5
+  save_every: 100
+  diagnostics_every: 100
+  checkpoint_every: 5000
+  compression: gzip
+  compression_level: 4
+  store_force_torque: false
+  progress_every: 1000
+  open_visualization_after_run: true
+performance:
+  backend: numba
+  dtype: float64
+  num_threads: 1
+  fastmath: false
+analysis:
+  structure_factor_every: 5000
+  coarse_grain_sublattices: true
+  radial_average_bins: 256
+  pattern_detection: false

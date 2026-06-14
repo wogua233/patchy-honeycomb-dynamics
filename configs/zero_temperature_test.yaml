@@ -1,0 +1,61 @@
+lattice:
+  nx: 8
+  ny: 8
+  a0: 1.0
+  boundary: periodic
+model:
+  model_version: patchy_1_2_angle_v3
+  k_s: 2.0
+  k_p: 0.5
+  epsilon_11: 1.0
+  epsilon_22: 1.5
+  epsilon_12: 0.25
+  kappa_mix: 0.0
+  sigma_1: 0.30
+  sigma_2: 0.30
+  r0: 1.0
+  r11: 1.05
+  r22: 0.90
+  enforce_physical_ordering: true
+  min_bond_length: 1.0e-8
+three_body_angle:
+  enabled: true
+  form: cosine_harmonic
+  theta0_deg: 120.0
+  k_angle: 0.5
+  collect_angle_histogram: true
+dynamics:
+  gamma_T: 1.0
+  gamma_R: 10.0
+  kBT: 0.0
+  dt: 1.0e-5
+  n_steps: 1000
+  seed: 12345
+  integrator: euler_maruyama
+  wrap_angles: true
+initial_condition:
+  displacement_mode: gaussian
+  displacement_std: 1.0e-3
+  orientation_mode: two_sublattice_perfect
+  long_bond_direction: 0
+  orientation_noise: 0.01
+output:
+  path: results/zero_temperature_test.h5
+  save_every: 100
+  diagnostics_every: 10
+  checkpoint_every: 500
+  compression: gzip
+  compression_level: 4
+  store_force_torque: false
+  progress_every: 0
+  open_visualization_after_run: false
+performance:
+  backend: numpy
+  dtype: float64
+  num_threads: 1
+  fastmath: false
+analysis:
+  structure_factor_every: 100
+  coarse_grain_sublattices: true
+  radial_average_bins: 128
+  pattern_detection: true

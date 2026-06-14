@@ -1,0 +1,27 @@
+# User-requested exclusions
+*.md
+*.h5
+
+# Large/generated outputs
+results/
+runs/
+*.mp4
+*.gif
+*.avi
+*.mov
+*.csv
+
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local IDE/editor state
+.idea/
+.vscode/
+
+# OS noise
+Thumbs.db
+.DS_Store
