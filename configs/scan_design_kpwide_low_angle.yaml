@@ -1,0 +1,75 @@
+name: kpwide_low_angle_candidates
+stage: candidate
+root: ../runs/kpwide_low_angle_candidates
+base_config: default.yaml
+base_overrides:
+  lattice:
+    nx: 24
+    ny: 24
+    boundary: periodic
+  model:
+    k_s: 20.0
+    r11: 1.50
+    r22: 0.85
+    r0: 1.2
+    epsilon_11: 2.0
+    epsilon_22: 2.5
+    epsilon_12: 2.8
+    kappa_mix: 1.0
+    sigma_1: 0.25
+    sigma_2: 0.15
+  three_body_angle:
+    enabled: true
+    theta0_deg: 120.0
+  initial_condition:
+    displacement_mode: zero
+    orientation_noise: 0.0
+  relaxation:
+    force_tolerance: 1.0e-7
+    torque_tolerance: 1.0e-7
+    energy_window_tolerance: 1.0e-10
+    stages:
+      - name: positions_only
+        freeze_theta: true
+        max_steps: 2500
+        dt_initial: 1.0e-4
+        dt_min: 1.0e-10
+        dt_max: 1.0e-2
+        adaptive_backtracking: true
+      - name: full_relaxation
+        freeze_theta: false
+        max_steps: 2500
+        dt_initial: 1.0e-4
+        dt_min: 1.0e-10
+        dt_max: 1.0e-2
+        adaptive_backtracking: true
+  output:
+    save_every: 5000
+    diagnostics_every: 5000
+    checkpoint_every: 50000
+    compression: gzip
+    compression_level: 4
+    open_visualization_after_run: false
+  performance:
+    backend: numba
+parameters:
+  - name: k_angle
+    path: three_body_angle.k_angle
+    values: [0.0, 1.0, 3.0, 10.0, 20.0, 35.0]
+  - name: kp_over_ks
+    path: model.k_p
+    scale_by_path: model.k_s
+    values: [2.0, 4.0, 8.0, 12.0]
+candidates:
+  - type: plaquette_crystal
+    colors: [0, 1, 2]
+  - type: columnar_matching
+    directions: [0, 1, 2]
+  - type: staggered_columnar_p2_matching
+    variants: [0, 1, 2]
+    phases: [0, 1]
+  - type: kinked_columnar_p4_matching
+    variants: [0, 1, 2]
+    phases: [0, 1, 2, 3]
+  - type: random_loop_matching
+    seeds: [1000, 1001, 1002]

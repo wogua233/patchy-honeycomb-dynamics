@@ -33,12 +33,39 @@ class ModelConfig:
 
 
 @dataclass
+class AngleTypeConfig:
+    theta0_deg: float = 120.0
+    k_angle: float = 0.0
+
+
+@dataclass
+class AngleFallbackConfig:
+    policy: str = "uniform"
+    theta0_deg: float = 120.0
+    k_angle: float = 0.0
+
+
+@dataclass
+class DynamicSoftAngleConfig:
+    beta: float = 12.0
+    w_reference: float = 0.5
+    include_weight_derivatives: bool = True
+
+
+@dataclass
 class ThreeBodyAngleConfig:
     enabled: bool = True
+    mode: str = "uniform"
     form: str = "cosine_harmonic"
     theta0_deg: float = 120.0
     k_angle: float = 0.0
+    bond_type_source: str = "target_bond_type"
+    angle_22_22: AngleTypeConfig = field(default_factory=AngleTypeConfig)
+    angle_11_22: AngleTypeConfig = field(default_factory=AngleTypeConfig)
+    fallback: AngleFallbackConfig = field(default_factory=AngleFallbackConfig)
+    dynamic_soft: DynamicSoftAngleConfig = field(default_factory=DynamicSoftAngleConfig)
     collect_angle_histogram: bool = True
+    collect_typed_angle_diagnostics: bool = False
 
 
 @dataclass
@@ -166,8 +193,11 @@ class SimulationConfig:
             raise ValueError("lattice.a0 must be positive")
         if self.lattice.boundary not in {"periodic", "open"}:
             raise ValueError("lattice.boundary must be periodic or open")
-        if self.model.model_version != "patchy_1_2_angle_v3":
-            raise ValueError("model.model_version must be patchy_1_2_angle_v3")
+        if self.three_body_angle.mode == "uniform":
+            if self.model.model_version not in {"patchy_1_2_angle_v3", "patchy_1_2_typed_angle_v4"}:
+                raise ValueError("uniform model_version must be patchy_1_2_angle_v3 or patchy_1_2_typed_angle_v4")
+        elif self.model.model_version != "patchy_1_2_typed_angle_v4":
+            raise ValueError("typed angle modes require model.model_version patchy_1_2_typed_angle_v4")
         if self.model.k_s <= 0:
             raise ValueError("model.k_s must be positive")
         if self.model.k_p < 0:
@@ -186,10 +216,31 @@ class SimulationConfig:
             raise ValueError("require model.r11 > lattice.a0 > model.r22 > 0")
         if self.three_body_angle.form != "cosine_harmonic":
             raise ValueError("three_body_angle.form must be cosine_harmonic")
+        if self.three_body_angle.mode not in {"uniform", "bond_type_static", "bond_type_dynamic_soft"}:
+            raise ValueError("three_body_angle.mode must be uniform, bond_type_static, or bond_type_dynamic_soft")
         if self.three_body_angle.k_angle < 0:
             raise ValueError("three_body_angle.k_angle must be non-negative")
         if not (0.0 < self.three_body_angle.theta0_deg < 180.0):
             raise ValueError("three_body_angle.theta0_deg must be between 0 and 180")
+        for label, item in (
+            ("angle_22_22", self.three_body_angle.angle_22_22),
+            ("angle_11_22", self.three_body_angle.angle_11_22),
+            ("fallback", self.three_body_angle.fallback),
+        ):
+            if item.k_angle < 0:
+                raise ValueError(f"three_body_angle.{label}.k_angle must be non-negative")
+            if not (0.0 < item.theta0_deg < 180.0):
+                raise ValueError(f"three_body_angle.{label}.theta0_deg must be between 0 and 180")
+        if self.three_body_angle.fallback.policy not in {"uniform", "error"}:
+            raise ValueError("three_body_angle.fallback.policy must be uniform or error")
+        if self.three_body_angle.mode == "bond_type_static" and self.three_body_angle.bond_type_source != "target_bond_type":
+            raise ValueError("three_body_angle.bond_type_source must be target_bond_type")
+        if self.three_body_angle.dynamic_soft.beta <= 0.0:
+            raise ValueError("three_body_angle.dynamic_soft.beta must be positive")
+        if not (0.0 <= self.three_body_angle.dynamic_soft.w_reference <= 1.0):
+            raise ValueError("three_body_angle.dynamic_soft.w_reference must be between 0 and 1")
+        if self.three_body_angle.mode == "bond_type_dynamic_soft" and not self.three_body_angle.dynamic_soft.include_weight_derivatives:
+            raise ValueError("dynamic soft angle mode requires include_weight_derivatives=true")
         if self.three_body_angle.theta0_deg != 120.0:
             warnings.warn(
                 "three_body_angle.theta0_deg differs from 120; this is outside the default honeycomb model",
@@ -250,11 +301,40 @@ def _merge_relaxation(data: dict[str, Any] | None) -> RelaxationConfig:
     return obj
 
 
+def _merge_three_body_angle(data: dict[str, Any] | None) -> ThreeBodyAngleConfig:
+    obj = ThreeBodyAngleConfig()
+    if not data:
+        obj.angle_22_22 = AngleTypeConfig(theta0_deg=obj.theta0_deg, k_angle=obj.k_angle)
+        obj.angle_11_22 = AngleTypeConfig(theta0_deg=obj.theta0_deg, k_angle=obj.k_angle)
+        obj.fallback = AngleFallbackConfig(theta0_deg=obj.theta0_deg, k_angle=obj.k_angle)
+        return obj
+    for key, value in data.items():
+        if key == "angle_22_22":
+            obj.angle_22_22 = _merge_dataclass(AngleTypeConfig, value)
+        elif key == "angle_11_22":
+            obj.angle_11_22 = _merge_dataclass(AngleTypeConfig, value)
+        elif key == "fallback":
+            obj.fallback = _merge_dataclass(AngleFallbackConfig, value)
+        elif key == "dynamic_soft":
+            obj.dynamic_soft = _merge_dataclass(DynamicSoftAngleConfig, value)
+        elif hasattr(obj, key):
+            setattr(obj, key, value)
+        else:
+            raise ValueError(f"unknown config key ThreeBodyAngleConfig.{key}")
+    if "angle_22_22" not in data:
+        obj.angle_22_22 = AngleTypeConfig(theta0_deg=obj.theta0_deg, k_angle=obj.k_angle)
+    if "angle_11_22" not in data:
+        obj.angle_11_22 = AngleTypeConfig(theta0_deg=obj.theta0_deg, k_angle=obj.k_angle)
+    if "fallback" not in data:
+        obj.fallback = AngleFallbackConfig(theta0_deg=obj.theta0_deg, k_angle=obj.k_angle)
+    return obj
+
+
 def config_from_dict(data: dict[str, Any]) -> SimulationConfig:
     cfg = SimulationConfig(
         lattice=_merge_dataclass(LatticeConfig, data.get("lattice")),
         model=_merge_dataclass(ModelConfig, data.get("model")),
-        three_body_angle=_merge_dataclass(ThreeBodyAngleConfig, data.get("three_body_angle")),
+        three_body_angle=_merge_three_body_angle(data.get("three_body_angle")),
         dynamics=_merge_dataclass(DynamicsConfig, data.get("dynamics")),
         initial_condition=_merge_dataclass(InitialConditionConfig, data.get("initial_condition")),
         relaxation=_merge_relaxation(data.get("relaxation")),

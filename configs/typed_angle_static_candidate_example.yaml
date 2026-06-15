@@ -1,0 +1,62 @@
+lattice:
+  nx: 12
+  ny: 12
+  a0: 1.0
+  boundary: periodic
+model:
+  model_version: patchy_1_2_typed_angle_v4
+  k_s: 20.0
+  k_p: 10.0
+  epsilon_11: 2.0
+  epsilon_22: 2.5
+  epsilon_12: 2.8
+  kappa_mix: 1.0
+  sigma_1: 0.25
+  sigma_2: 0.15
+  r0: 1.2
+  r11: 1.05
+  r22: 0.97
+three_body_angle:
+  enabled: true
+  mode: bond_type_static
+  form: cosine_harmonic
+  theta0_deg: 120.0
+  k_angle: 35.0
+  bond_type_source: target_bond_type
+  angle_22_22:
+    theta0_deg: 120.0
+    k_angle: 3.5
+  angle_11_22:
+    theta0_deg: 120.0
+    k_angle: 35.0
+  fallback:
+    policy: error
+    theta0_deg: 120.0
+    k_angle: 35.0
+  collect_angle_histogram: true
+  collect_typed_angle_diagnostics: true
+dynamics:
+  gamma_T: 1.0
+  gamma_R: 0.7
+  kBT: 0.0
+  dt: 1.0e-4
+  n_steps: 0
+  seed: 123
+initial_condition:
+  displacement_mode: zero
+  orientation_mode: kinked_columnar_p4_matching
+  kinked_columnar_variant: 0
+  kinked_columnar_phase: 0
+  orientation_noise: 0.0
+output:
+  path: results/typed_angle_static_candidate_example.h5
+  save_every: 1
+  diagnostics_every: 1
+  checkpoint_every: 1
+  compression: gzip
+  compression_level: 4
+performance:
+  backend: numpy
+  dtype: float64
+analysis:
+  structure_factor_every: 1

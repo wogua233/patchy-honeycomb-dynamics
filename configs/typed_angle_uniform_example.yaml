@@ -1,0 +1,50 @@
+lattice:
+  nx: 12
+  ny: 12
+  a0: 1.0
+  boundary: periodic
+model:
+  model_version: patchy_1_2_angle_v3
+  k_s: 20.0
+  k_p: 10.0
+  epsilon_11: 2.0
+  epsilon_22: 2.5
+  epsilon_12: 2.8
+  kappa_mix: 1.0
+  sigma_1: 0.25
+  sigma_2: 0.15
+  r0: 1.2
+  r11: 1.05
+  r22: 0.97
+three_body_angle:
+  enabled: true
+  mode: uniform
+  form: cosine_harmonic
+  theta0_deg: 120.0
+  k_angle: 35.0
+  collect_angle_histogram: true
+dynamics:
+  gamma_T: 1.0
+  gamma_R: 0.7
+  kBT: 0.0
+  dt: 1.0e-4
+  n_steps: 1000
+  seed: 123
+initial_condition:
+  displacement_mode: zero
+  orientation_mode: plaquette_crystal
+  plaquette_color: 0
+  orientation_noise: 0.0
+output:
+  path: results/typed_angle_uniform_example.h5
+  save_every: 100
+  diagnostics_every: 100
+  checkpoint_every: 1000
+  compression: gzip
+  compression_level: 4
+  progress_every: 100
+performance:
+  backend: numba
+  dtype: float64
+analysis:
+  structure_factor_every: 1000

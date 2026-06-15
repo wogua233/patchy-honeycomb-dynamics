@@ -12,6 +12,38 @@ def test_old_model_config_fields_are_rejected():
         config_from_dict({"model": {"K": 1.0}})
 
 
+def test_old_three_body_angle_config_defaults_to_uniform():
+    cfg = config_from_dict(
+        {
+            "three_body_angle": {
+                "enabled": True,
+                "form": "cosine_harmonic",
+                "theta0_deg": 120.0,
+                "k_angle": 35.0,
+            }
+        }
+    )
+    assert cfg.three_body_angle.mode == "uniform"
+    assert cfg.three_body_angle.angle_22_22.k_angle == 35.0
+    assert cfg.three_body_angle.angle_11_22.k_angle == 35.0
+    assert cfg.three_body_angle.fallback.k_angle == 35.0
+
+
+def test_typed_angle_modes_require_v4_and_dynamic_derivatives():
+    with pytest.raises(ValueError, match="typed angle modes require"):
+        config_from_dict({"three_body_angle": {"mode": "bond_type_static"}})
+    with pytest.raises(ValueError, match="include_weight_derivatives"):
+        config_from_dict(
+            {
+                "model": {"model_version": "patchy_1_2_typed_angle_v4"},
+                "three_body_angle": {
+                    "mode": "bond_type_dynamic_soft",
+                    "dynamic_soft": {"include_weight_derivatives": False},
+                },
+            }
+        )
+
+
 def test_two_sublattice_perfect_has_one_11_and_two_22_bonds_per_A():
     cfg = config_from_dict(
         {

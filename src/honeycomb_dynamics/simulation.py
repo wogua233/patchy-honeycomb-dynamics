@@ -21,12 +21,63 @@ def model_params_from_config(cfg: SimulationConfig) -> ModelParams:
         {
             "angle_enabled": angle.enabled,
             "angle_form": angle.form,
+            "angle_mode": angle.mode,
             "angle_theta0_deg": angle.theta0_deg,
             "angle_k_angle": angle.k_angle if angle.enabled else 0.0,
+            "angle_22_22_theta0_deg": angle.angle_22_22.theta0_deg,
+            "angle_22_22_k_angle": angle.angle_22_22.k_angle if angle.enabled else 0.0,
+            "angle_11_22_theta0_deg": angle.angle_11_22.theta0_deg,
+            "angle_11_22_k_angle": angle.angle_11_22.k_angle if angle.enabled else 0.0,
+            "angle_fallback_theta0_deg": angle.fallback.theta0_deg,
+            "angle_fallback_k_angle": angle.fallback.k_angle if angle.enabled else 0.0,
+            "angle_fallback_policy": angle.fallback.policy,
+            "angle_soft_beta": angle.dynamic_soft.beta,
+            "angle_soft_w_reference": angle.dynamic_soft.w_reference,
+            "angle_soft_include_weight_derivatives": angle.dynamic_soft.include_weight_derivatives,
             "collect_angle_histogram": angle.collect_angle_histogram,
+            "collect_typed_angle_diagnostics": angle.collect_typed_angle_diagnostics,
         }
     )
     return ModelParams(**model_data)
+
+
+def static_angle_class_from_config(cfg: SimulationConfig, lattice: HoneycombLattice):
+    if cfg.three_body_angle.mode != "bond_type_static":
+        return None
+    from .candidates import apply_candidate_initial_condition
+    from .model import angle_class_from_target
+
+    ic = cfg.initial_condition
+    if ic.orientation_mode not in {
+        "plaquette_crystal",
+        "columnar_matching",
+        "staggered_columnar_p2_matching",
+        "kinked_columnar_p4_matching",
+        "random_loop_matching",
+    }:
+        raise ValueError("bond_type_static angle mode requires a candidate initial_condition with target_bond_type")
+    cand = apply_candidate_initial_condition(
+        lattice,
+        ic.orientation_mode,
+        plaquette_color=ic.plaquette_color,
+        long_bond_direction=ic.long_bond_direction,
+        staggered_columnar_variant=ic.staggered_columnar_variant,
+        staggered_columnar_phase=ic.staggered_columnar_phase,
+        kinked_columnar_variant=ic.kinked_columnar_variant,
+        kinked_columnar_phase=ic.kinked_columnar_phase,
+        matching_seed=ic.matching_seed,
+        matching_start_direction=ic.matching_start_direction,
+        matching_attempts=ic.matching_attempts,
+        matching_target_flips=ic.matching_target_flips,
+        orientation_noise=0.0,
+        seed=cfg.dynamics.seed,
+    )
+    return angle_class_from_target(
+        cand.bond_type_target,
+        lattice.angle_bond_a,
+        lattice.angle_bond_b,
+        fallback_policy=cfg.three_body_angle.fallback.policy,
+    )
 
 
 def initial_state(cfg: SimulationConfig, lattice: HoneycombLattice):
@@ -140,6 +191,23 @@ def diagnostic_values(lattice, u, theta, result):
         )
     }
     values.update(force_torque_stats(result["force"], result["torque"]))
+    for name in (
+        "energy_angle_22_22",
+        "energy_angle_11_22",
+        "energy_angle_fallback",
+        "count_angle_22_22",
+        "count_angle_11_22",
+        "count_angle_fallback",
+        "mean_angle_weight_22_22",
+        "mean_angle_weight_11_22",
+        "mean_angle_weight_fallback",
+        "energy_angle_22_22_weighted",
+        "energy_angle_11_22_weighted",
+        "energy_angle_fallback_weighted",
+        "max_direct_angle_torque",
+    ):
+        if name in result:
+            values[name] = float(result[name])
     values.update(order_parameters(theta))
     for name in ("W11", "W22", "W12", "Wmix", "r_eq", "bond_length", "bond_strain", "substrate_strain"):
         arr = result[name]
@@ -151,7 +219,27 @@ def diagnostic_values(lattice, u, theta, result):
     values["valence_1_var"] = float(np.var(v1))
     values["valence_2_mean"] = float(np.mean(v2))
     values["valence_2_var"] = float(np.var(v2))
-    values["valence_defect_fraction"] = float(np.mean((np.abs(v1 - 1.0) > 0.25) | (np.abs(v2 - 2.0) > 0.5)))
+    defect_1 = np.abs(v1 - 1.0) > 0.25
+    defect_2 = np.abs(v2 - 2.0) > 0.5
+    values["valence_1_defect_fraction"] = float(np.mean(defect_1))
+    values["valence_2_defect_fraction"] = float(np.mean(defect_2))
+    values["valence_defect_both_fraction"] = float(np.mean(defect_1 & defect_2))
+    values["valence_defect_fraction"] = float(np.mean(defect_1 | defect_2))
+    hard_v1, hard_v2, _ = local_valence(
+        lattice.R0.shape[0],
+        lattice.bond_i,
+        lattice.bond_j,
+        (result["W11"] >= 0.5).astype(np.float64),
+        (result["W22"] >= 0.5).astype(np.float64),
+    )
+    hard_defect_1 = hard_v1 != 1.0
+    hard_defect_2 = hard_v2 != 2.0
+    values["valence_1_hard_degree_mean"] = float(np.mean(hard_v1))
+    values["valence_2_hard_degree_mean"] = float(np.mean(hard_v2))
+    values["valence_1_hard_defect_fraction"] = float(np.mean(hard_defect_1))
+    values["valence_2_hard_defect_fraction"] = float(np.mean(hard_defect_2))
+    values["valence_hard_defect_both_fraction"] = float(np.mean(hard_defect_1 & hard_defect_2))
+    values["valence_hard_defect_fraction"] = float(np.mean(hard_defect_1 | hard_defect_2))
     if result["angle_cos"].size:
         angles = np.arccos(np.clip(result["angle_cos"], -1.0, 1.0))
         target = np.deg2rad(float(result["angle_theta0_deg"]))
@@ -209,6 +297,7 @@ def dry_run(cfg: SimulationConfig) -> dict[str, float]:
     u, theta, _, _ = initial_state(cfg, lattice)
     p = model_params_from_config(cfg)
     compute = compute_backend(cfg)
+    angle_class = static_angle_class_from_config(cfg, lattice)
     result = compute(
         u,
         theta,
@@ -221,6 +310,7 @@ def dry_run(cfg: SimulationConfig) -> dict[str, float]:
         lattice.angle_sign_a,
         lattice.angle_bond_b,
         lattice.angle_sign_b,
+        angle_class,
     )
     vals = diagnostic_values(lattice, u, theta, result)
     vals["suggested_dt"] = suggested_dt(
@@ -245,13 +335,14 @@ def run_simulation(cfg: SimulationConfig):
     u, theta, rng, start_step = initial_state(cfg, lattice)
     p = model_params_from_config(cfg)
     compute = compute_backend(cfg)
+    angle_class = static_angle_class_from_config(cfg, lattice)
     if cfg.output.progress_every < 0:
         progress_every = 0
     elif cfg.output.progress_every == 0:
         progress_every = max(1, cfg.dynamics.n_steps // 10) if cfg.dynamics.n_steps > 0 else 1
     else:
         progress_every = cfg.output.progress_every
-    with H5Writer(cfg.output.path, cfg, lattice) as writer:
+    with H5Writer(cfg.output.path, cfg, lattice, angle_class=angle_class) as writer:
         skip_initial_write = bool(cfg.output.resume and start_step > 0)
         for step in range(start_step, cfg.dynamics.n_steps + 1):
             result = compute(
@@ -266,6 +357,7 @@ def run_simulation(cfg: SimulationConfig):
                 lattice.angle_sign_a,
                 lattice.angle_bond_b,
                 lattice.angle_sign_b,
+                angle_class,
             )
             if progress_every and (
                 step == start_step or step == cfg.dynamics.n_steps or (step - start_step) % progress_every == 0
@@ -318,6 +410,7 @@ def run_simulation(cfg: SimulationConfig):
                     lattice.angle_sign_a,
                     lattice.angle_bond_b,
                     lattice.angle_sign_b,
+                    angle_class,
                 )["energy_total"]
                 if new_e > old_e + 1.0e-9:
                     print("warning: T=0 energy increased after one explicit Euler step; dt may be too large")

@@ -8,6 +8,12 @@ import numpy as np
 PATCH_ANGLES = np.array([0.0, 2.0 * np.pi / 3.0, 4.0 * np.pi / 3.0], dtype=np.float64)
 PATCH_TYPES = np.array([1, 2, 2], dtype=np.int8)
 SQRT3_OVER_2 = np.sqrt(3.0) / 2.0
+ANGLE_22_22 = 0
+ANGLE_11_22 = 1
+ANGLE_FALLBACK = 2
+ANGLE_MODE_UNIFORM = "uniform"
+ANGLE_MODE_STATIC = "bond_type_static"
+ANGLE_MODE_DYNAMIC_SOFT = "bond_type_dynamic_soft"
 
 
 @dataclass(frozen=True)
@@ -28,9 +34,21 @@ class ModelParams:
     min_bond_length: float = 1.0e-8
     angle_enabled: bool = True
     angle_form: str = "cosine_harmonic"
+    angle_mode: str = ANGLE_MODE_UNIFORM
     angle_theta0_deg: float = 120.0
     angle_k_angle: float = 0.0
+    angle_22_22_theta0_deg: float = 120.0
+    angle_22_22_k_angle: float = 0.0
+    angle_11_22_theta0_deg: float = 120.0
+    angle_11_22_k_angle: float = 0.0
+    angle_fallback_theta0_deg: float = 120.0
+    angle_fallback_k_angle: float = 0.0
+    angle_fallback_policy: str = "uniform"
+    angle_soft_beta: float = 12.0
+    angle_soft_w_reference: float = 0.5
+    angle_soft_include_weight_derivatives: bool = True
     collect_angle_histogram: bool = True
+    collect_typed_angle_diagnostics: bool = False
 
     @property
     def delta_r11(self) -> float:
@@ -71,6 +89,18 @@ class AngleTripletResult:
     cos_angle: float
 
 
+@dataclass(frozen=True)
+class BondTypeDerivativeResult:
+    W11: float
+    W22: float
+    dW11_ddelta: np.ndarray
+    dW22_ddelta: np.ndarray
+    dW11_dtheta_i: float
+    dW11_dtheta_j: float
+    dW22_dtheta_i: float
+    dW22_dtheta_j: float
+
+
 def patch_vectors(theta: float) -> tuple[np.ndarray, np.ndarray]:
     c = float(np.cos(theta))
     s = float(np.sin(theta))
@@ -84,6 +114,58 @@ def patch_vectors(theta: float) -> tuple[np.ndarray, np.ndarray]:
     )
     m_perp = np.column_stack((-m[:, 1], m[:, 0]))
     return m, m_perp
+
+
+def _angle_kc_c0(k_angle: float, theta0_deg: float) -> tuple[float, float, float]:
+    theta0 = np.deg2rad(theta0_deg)
+    c0 = float(np.cos(theta0))
+    sin2 = float(np.sin(theta0) ** 2)
+    if sin2 <= 1.0e-14:
+        raise ValueError("angle theta0 too close to 0 or 180 degrees")
+    return (k_angle / sin2 if k_angle != 0.0 else 0.0), c0, sin2
+
+
+def typed_angle_parameters(p: ModelParams) -> tuple[np.ndarray, np.ndarray]:
+    values = (
+        (p.angle_22_22_k_angle, p.angle_22_22_theta0_deg),
+        (p.angle_11_22_k_angle, p.angle_11_22_theta0_deg),
+        (p.angle_fallback_k_angle, p.angle_fallback_theta0_deg),
+    )
+    Kc = np.empty(3, dtype=np.float64)
+    c0 = np.empty(3, dtype=np.float64)
+    for idx, (k, theta0) in enumerate(values):
+        Kc[idx], c0[idx], _ = _angle_kc_c0(k, theta0)
+    return Kc, c0
+
+
+def angle_class_from_target(
+    target_bond_type: np.ndarray,
+    angle_bond_a: np.ndarray,
+    angle_bond_b: np.ndarray,
+    *,
+    fallback_policy: str = "uniform",
+) -> np.ndarray:
+    out = np.empty(len(angle_bond_a), dtype=np.int8)
+    for t in range(len(angle_bond_a)):
+        ta = int(target_bond_type[int(angle_bond_a[t])])
+        tb = int(target_bond_type[int(angle_bond_b[t])])
+        if ta == 2 and tb == 2:
+            out[t] = ANGLE_22_22
+        elif (ta == 1 and tb == 2) or (ta == 2 and tb == 1):
+            out[t] = ANGLE_11_22
+        else:
+            if fallback_policy == "error":
+                raise ValueError("static typed angle encountered fallback/unknown target bond type")
+            out[t] = ANGLE_FALLBACK
+    return out
+
+
+def angle_class_counts(angle_class: np.ndarray) -> dict[str, int]:
+    return {
+        "count_angle_22_22": int(np.count_nonzero(angle_class == ANGLE_22_22)),
+        "count_angle_11_22": int(np.count_nonzero(angle_class == ANGLE_11_22)),
+        "count_angle_fallback": int(np.count_nonzero(angle_class == ANGLE_FALLBACK)),
+    }
 
 
 def angle_triplet_energy_force(
@@ -189,6 +271,99 @@ def pair_energy_force_torque(delta: np.ndarray, theta_i: float, theta_j: float, 
     )
 
 
+def bond_type_weight_derivatives(delta: np.ndarray, theta_i: float, theta_j: float, p: ModelParams) -> BondTypeDerivativeResult:
+    dx = float(delta[0])
+    dy = float(delta[1])
+    r = float(np.hypot(dx, dy))
+    if r <= p.min_bond_length:
+        raise ValueError("bond length below min_bond_length")
+    e = np.array([dx / r, dy / r], dtype=np.float64)
+    proj = (np.eye(2) - np.outer(e, e)) / r
+
+    mi, mi_perp = patch_vectors(theta_i)
+    mj, mj_perp = patch_vectors(theta_j)
+    sig2 = np.array([p.sigma_1 * p.sigma_1, p.sigma_2 * p.sigma_2, p.sigma_2 * p.sigma_2])
+
+    xi = mi @ e
+    xj = -(mj @ e)
+    gi = np.exp((xi - 1.0) / sig2)
+    gj = np.exp((xj - 1.0) / sig2)
+
+    Si1 = float(gi[0])
+    Sj1 = float(gj[0])
+    Si2 = float(gi[1] + gi[2] - gi[1] * gi[2])
+    Sj2 = float(gj[1] + gj[2] - gj[1] * gj[2])
+    W11 = Si1 * Sj1
+    W22 = Si2 * Sj2
+
+    dgi_de = (gi / sig2)[:, None] * mi
+    dgj_de = -(gj / sig2)[:, None] * mj
+    dSi1_de = dgi_de[0]
+    dSj1_de = dgj_de[0]
+    dSi2_de = (1.0 - gi[2]) * dgi_de[1] + (1.0 - gi[1]) * dgi_de[2]
+    dSj2_de = (1.0 - gj[2]) * dgj_de[1] + (1.0 - gj[1]) * dgj_de[2]
+
+    dW11_de = dSi1_de * Sj1 + Si1 * dSj1_de
+    dW22_de = dSi2_de * Sj2 + Si2 * dSj2_de
+    dW11_ddelta = dW11_de @ proj
+    dW22_ddelta = dW22_de @ proj
+
+    dgi_dti = gi / sig2 * (mi_perp @ e)
+    dgj_dtj = gj / sig2 * (-(mj_perp @ e))
+    dSi1_dti = float(dgi_dti[0])
+    dSj1_dtj = float(dgj_dtj[0])
+    dSi2_dti = float((1.0 - gi[2]) * dgi_dti[1] + (1.0 - gi[1]) * dgi_dti[2])
+    dSj2_dtj = float((1.0 - gj[2]) * dgj_dtj[1] + (1.0 - gj[1]) * dgj_dtj[2])
+
+    return BondTypeDerivativeResult(
+        W11=float(W11),
+        W22=float(W22),
+        dW11_ddelta=np.asarray(dW11_ddelta, dtype=np.float64),
+        dW22_ddelta=np.asarray(dW22_ddelta, dtype=np.float64),
+        dW11_dtheta_i=float(dSi1_dti * Sj1),
+        dW11_dtheta_j=float(Si1 * dSj1_dtj),
+        dW22_dtheta_i=float(dSi2_dti * Sj2),
+        dW22_dtheta_j=float(Si2 * dSj2_dtj),
+    )
+
+
+def _soft_probs(W11: float, W22: float, beta: float, w_reference: float) -> tuple[float, float, float]:
+    l11 = beta * (W11 - w_reference)
+    l22 = beta * (W22 - w_reference)
+    m = max(l11, l22, 0.0)
+    e11 = float(np.exp(l11 - m))
+    e22 = float(np.exp(l22 - m))
+    e0 = float(np.exp(-m))
+    den = e11 + e22 + e0
+    return e11 / den, e22 / den, e0 / den
+
+
+def _soft_prob_derivs(
+    p11: float,
+    p22: float,
+    beta: float,
+) -> tuple[float, float, float, float]:
+    dp11_dW11 = beta * p11 * (1.0 - p11)
+    dp11_dW22 = -beta * p11 * p22
+    dp22_dW11 = -beta * p22 * p11
+    dp22_dW22 = beta * p22 * (1.0 - p22)
+    return dp11_dW11, dp11_dW22, dp22_dW11, dp22_dW22
+
+
+def _angle_forces_from_dvdc(a: np.ndarray, bvec: np.ndarray, dVdc: float, min_bond_length: float):
+    ra = float(np.linalg.norm(a))
+    rb = float(np.linalg.norm(bvec))
+    if ra <= min_bond_length or rb <= min_bond_length:
+        raise ValueError("angle bond length below min_bond_length")
+    ahat = a / ra
+    bhat = bvec / rb
+    c = float(ahat @ bhat)
+    fj = -(dVdc / ra) * (bhat - c * ahat)
+    fk = -(dVdc / rb) * (ahat - c * bhat)
+    fi = -fj - fk
+    return c, fi, fj, fk
+
+
 def compute_energy_force_torque(
     u: np.ndarray,
     theta: np.ndarray,
@@ -201,6 +376,7 @@ def compute_energy_force_torque(
     angle_sign_a: np.ndarray | None = None,
     angle_bond_b: np.ndarray | None = None,
     angle_sign_b: np.ndarray | None = None,
+    angle_class: np.ndarray | None = None,
 ):
     force = -p.k_p * u.copy()
     torque = np.zeros_like(theta, dtype=np.float64)
@@ -253,6 +429,16 @@ def compute_energy_force_torque(
         torque[i] += out.torque_i
         torque[j] += out.torque_j
     energy_angle = 0.0
+    energy_angle_22_22 = 0.0
+    energy_angle_11_22 = 0.0
+    energy_angle_fallback = 0.0
+    count_angle_22_22 = 0
+    count_angle_11_22 = 0
+    count_angle_fallback = 0
+    mean_angle_weight_22_22 = np.nan
+    mean_angle_weight_11_22 = np.nan
+    mean_angle_weight_fallback = np.nan
+    max_direct_angle_torque = 0.0
     angle_cos = np.empty(0, dtype=np.float64)
     angle_distortion = np.zeros(u.shape[0], dtype=np.float64)
     angle_count = np.zeros(u.shape[0], dtype=np.int64)
@@ -266,28 +452,160 @@ def compute_energy_force_torque(
     ):
         nt = len(angle_center)
         angle_cos = np.empty(nt, dtype=np.float64)
-        theta0 = np.deg2rad(p.angle_theta0_deg)
-        c0 = float(np.cos(theta0))
-        sin2 = float(np.sin(theta0) ** 2)
-        for t in range(nt):
-            cidx = int(angle_center[t])
-            ba = int(angle_bond_a[t])
-            bb = int(angle_bond_b[t])
-            sa = float(angle_sign_a[t])
-            sb = float(angle_sign_b[t])
-            a = sa * bond_length[ba] * np.array([bond_ex[ba], bond_ey[ba]], dtype=np.float64)
-            bvec = sb * bond_length[bb] * np.array([bond_ex[bb], bond_ey[bb]], dtype=np.float64)
-            out_a = angle_triplet_energy_force(a, bvec, p.angle_k_angle, c0, sin2, p.min_bond_length)
-            energy_angle += out_a.energy
-            angle_cos[t] = out_a.cos_angle
-            ja = int(bond_j[ba] if sa > 0 else bond_i[ba])
-            kb = int(bond_j[bb] if sb > 0 else bond_i[bb])
-            force[cidx] += out_a.force_center
-            force[ja] += out_a.force_j
-            force[kb] += out_a.force_k
-            dc = out_a.cos_angle - c0
-            angle_distortion[cidx] += dc * dc
-            angle_count[cidx] += 1
+        if p.angle_mode == ANGLE_MODE_STATIC:
+            if angle_class is None:
+                raise ValueError("bond_type_static angle mode requires precomputed angle_class")
+            Kc_by_class, c0_by_class = typed_angle_parameters(p)
+            for t in range(nt):
+                cidx = int(angle_center[t])
+                ba = int(angle_bond_a[t])
+                bb = int(angle_bond_b[t])
+                sa = float(angle_sign_a[t])
+                sb = float(angle_sign_b[t])
+                cls = int(angle_class[t])
+                Kc = float(Kc_by_class[cls])
+                c0 = float(c0_by_class[cls])
+                a = sa * bond_length[ba] * np.array([bond_ex[ba], bond_ey[ba]], dtype=np.float64)
+                bvec = sb * bond_length[bb] * np.array([bond_ex[bb], bond_ey[bb]], dtype=np.float64)
+                c, fi, fj, fk = _angle_forces_from_dvdc(a, bvec, Kc * (float((a / np.linalg.norm(a)) @ (bvec / np.linalg.norm(bvec))) - c0), p.min_bond_length)
+                dc = c - c0
+                e = 0.5 * Kc * dc * dc
+                energy_angle += e
+                if cls == ANGLE_22_22:
+                    energy_angle_22_22 += e
+                    count_angle_22_22 += 1
+                elif cls == ANGLE_11_22:
+                    energy_angle_11_22 += e
+                    count_angle_11_22 += 1
+                else:
+                    energy_angle_fallback += e
+                    count_angle_fallback += 1
+                angle_cos[t] = c
+                ja = int(bond_j[ba] if sa > 0 else bond_i[ba])
+                kb = int(bond_j[bb] if sb > 0 else bond_i[bb])
+                force[cidx] += fi
+                force[ja] += fj
+                force[kb] += fk
+                angle_distortion[cidx] += dc * dc
+                angle_count[cidx] += 1
+        elif p.angle_mode == ANGLE_MODE_DYNAMIC_SOFT:
+            Kc_by_class, c0_by_class = typed_angle_parameters(p)
+            bond_d = [
+                bond_type_weight_derivatives(
+                    bond_length[b] * np.array([bond_ex[b], bond_ey[b]], dtype=np.float64),
+                    theta[int(bond_i[b])],
+                    theta[int(bond_j[b])],
+                    p,
+                )
+                for b in range(nb)
+            ]
+            weight22_sum = 0.0
+            weight12_sum = 0.0
+            weight0_sum = 0.0
+            for t in range(nt):
+                cidx = int(angle_center[t])
+                ba = int(angle_bond_a[t])
+                bb = int(angle_bond_b[t])
+                sa = float(angle_sign_a[t])
+                sb = float(angle_sign_b[t])
+                a = sa * bond_length[ba] * np.array([bond_ex[ba], bond_ey[ba]], dtype=np.float64)
+                bvec = sb * bond_length[bb] * np.array([bond_ex[bb], bond_ey[bb]], dtype=np.float64)
+                c, _, _, _ = _angle_forces_from_dvdc(a, bvec, 0.0, p.min_bond_length)
+                V = np.empty(3, dtype=np.float64)
+                dVdc = np.empty(3, dtype=np.float64)
+                for cls in range(3):
+                    dc_cls = c - c0_by_class[cls]
+                    V[cls] = 0.5 * Kc_by_class[cls] * dc_cls * dc_cls
+                    dVdc[cls] = Kc_by_class[cls] * dc_cls
+                p11a, p22a, _ = _soft_probs(bond_d[ba].W11, bond_d[ba].W22, p.angle_soft_beta, p.angle_soft_w_reference)
+                p11b, p22b, _ = _soft_probs(bond_d[bb].W11, bond_d[bb].W22, p.angle_soft_beta, p.angle_soft_w_reference)
+                A22 = p22a * p22b
+                A12 = p11a * p22b + p22a * p11b
+                A0 = 1.0 - A22 - A12
+                weight22_sum += A22
+                weight12_sum += A12
+                weight0_sum += A0
+                e = V[ANGLE_FALLBACK] + A22 * (V[ANGLE_22_22] - V[ANGLE_FALLBACK]) + A12 * (V[ANGLE_11_22] - V[ANGLE_FALLBACK])
+                dVdc_total = (
+                    dVdc[ANGLE_FALLBACK]
+                    + A22 * (dVdc[ANGLE_22_22] - dVdc[ANGLE_FALLBACK])
+                    + A12 * (dVdc[ANGLE_11_22] - dVdc[ANGLE_FALLBACK])
+                )
+                c_check, fi, fj, fk = _angle_forces_from_dvdc(a, bvec, dVdc_total, p.min_bond_length)
+                angle_cos[t] = c_check
+                energy_angle += e
+                energy_angle_22_22 += A22 * V[ANGLE_22_22]
+                energy_angle_11_22 += A12 * V[ANGLE_11_22]
+                energy_angle_fallback += A0 * V[ANGLE_FALLBACK]
+                ja = int(bond_j[ba] if sa > 0 else bond_i[ba])
+                kb = int(bond_j[bb] if sb > 0 else bond_i[bb])
+                force[cidx] += fi
+                force[ja] += fj
+                force[kb] += fk
+
+                def add_weight_derivative(bond: int, other_p11: float, other_p22: float, is_a: bool) -> None:
+                    nonlocal max_direct_angle_torque
+                    bd = bond_d[bond]
+                    p11e, p22e, _ = _soft_probs(bd.W11, bd.W22, p.angle_soft_beta, p.angle_soft_w_reference)
+                    dp11_w11, dp11_w22, dp22_w11, dp22_w22 = _soft_prob_derivs(p11e, p22e, p.angle_soft_beta)
+                    if is_a:
+                        dA22_dp11 = 0.0
+                        dA22_dp22 = other_p22
+                        dA12_dp11 = other_p22
+                        dA12_dp22 = other_p11
+                    else:
+                        dA22_dp11 = 0.0
+                        dA22_dp22 = other_p22
+                        dA12_dp11 = other_p22
+                        dA12_dp22 = other_p11
+                    dA22_dW11 = dA22_dp11 * dp11_w11 + dA22_dp22 * dp22_w11
+                    dA22_dW22 = dA22_dp11 * dp11_w22 + dA22_dp22 * dp22_w22
+                    dA12_dW11 = dA12_dp11 * dp11_w11 + dA12_dp22 * dp22_w11
+                    dA12_dW22 = dA12_dp11 * dp11_w22 + dA12_dp22 * dp22_w22
+                    dE_dW11 = (V[ANGLE_22_22] - V[ANGLE_FALLBACK]) * dA22_dW11 + (V[ANGLE_11_22] - V[ANGLE_FALLBACK]) * dA12_dW11
+                    dE_dW22 = (V[ANGLE_22_22] - V[ANGLE_FALLBACK]) * dA22_dW22 + (V[ANGLE_11_22] - V[ANGLE_FALLBACK]) * dA12_dW22
+                    dE_ddelta = dE_dW11 * bd.dW11_ddelta + dE_dW22 * bd.dW22_ddelta
+                    ii = int(bond_i[bond])
+                    jj = int(bond_j[bond])
+                    force[ii] += dE_ddelta
+                    force[jj] -= dE_ddelta
+                    tau_i = -(dE_dW11 * bd.dW11_dtheta_i + dE_dW22 * bd.dW22_dtheta_i)
+                    tau_j = -(dE_dW11 * bd.dW11_dtheta_j + dE_dW22 * bd.dW22_dtheta_j)
+                    torque[ii] += tau_i
+                    torque[jj] += tau_j
+                    max_direct_angle_torque = max(max_direct_angle_torque, abs(tau_i), abs(tau_j))
+
+                add_weight_derivative(ba, p11b, p22b, True)
+                add_weight_derivative(bb, p11a, p22a, False)
+                dc = c - c0_by_class[ANGLE_FALLBACK]
+                angle_distortion[cidx] += dc * dc
+                angle_count[cidx] += 1
+            mean_angle_weight_22_22 = weight22_sum / max(nt, 1)
+            mean_angle_weight_11_22 = weight12_sum / max(nt, 1)
+            mean_angle_weight_fallback = weight0_sum / max(nt, 1)
+        else:
+            theta0 = np.deg2rad(p.angle_theta0_deg)
+            c0 = float(np.cos(theta0))
+            sin2 = float(np.sin(theta0) ** 2)
+            for t in range(nt):
+                cidx = int(angle_center[t])
+                ba = int(angle_bond_a[t])
+                bb = int(angle_bond_b[t])
+                sa = float(angle_sign_a[t])
+                sb = float(angle_sign_b[t])
+                a = sa * bond_length[ba] * np.array([bond_ex[ba], bond_ey[ba]], dtype=np.float64)
+                bvec = sb * bond_length[bb] * np.array([bond_ex[bb], bond_ey[bb]], dtype=np.float64)
+                out_a = angle_triplet_energy_force(a, bvec, p.angle_k_angle, c0, sin2, p.min_bond_length)
+                energy_angle += out_a.energy
+                angle_cos[t] = out_a.cos_angle
+                ja = int(bond_j[ba] if sa > 0 else bond_i[ba])
+                kb = int(bond_j[bb] if sb > 0 else bond_i[bb])
+                force[cidx] += out_a.force_center
+                force[ja] += out_a.force_j
+                force[kb] += out_a.force_k
+                dc = out_a.cos_angle - c0
+                angle_distortion[cidx] += dc * dc
+                angle_count[cidx] += 1
     angle_distortion_mean = np.zeros_like(angle_distortion)
     mask = angle_count > 0
     angle_distortion_mean[mask] = angle_distortion[mask] / angle_count[mask]
@@ -302,6 +620,19 @@ def compute_energy_force_torque(
         "energy_pair_12": e_12,
         "energy_pair_mix": e_mix,
         "energy_angle": energy_angle,
+        "energy_angle_22_22": energy_angle_22_22,
+        "energy_angle_11_22": energy_angle_11_22,
+        "energy_angle_fallback": energy_angle_fallback,
+        "count_angle_22_22": count_angle_22_22,
+        "count_angle_11_22": count_angle_11_22,
+        "count_angle_fallback": count_angle_fallback,
+        "mean_angle_weight_22_22": mean_angle_weight_22_22,
+        "mean_angle_weight_11_22": mean_angle_weight_11_22,
+        "mean_angle_weight_fallback": mean_angle_weight_fallback,
+        "energy_angle_22_22_weighted": energy_angle_22_22,
+        "energy_angle_11_22_weighted": energy_angle_11_22,
+        "energy_angle_fallback_weighted": energy_angle_fallback,
+        "max_direct_angle_torque": max_direct_angle_torque,
         "energy_elastic": e_elastic,
         "energy_patch": e_patch,
         "energy_11": e_11,

@@ -19,7 +19,7 @@ def _create_extendable(group, name: str, shape_tail: tuple[int, ...], dtype, com
 
 
 class H5Writer:
-    def __init__(self, path: str | Path, cfg: SimulationConfig, lattice: HoneycombLattice):
+    def __init__(self, path: str | Path, cfg: SimulationConfig, lattice: HoneycombLattice, angle_class=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         append = bool(cfg.output.resume and self.path.exists())
@@ -47,9 +47,20 @@ class H5Writer:
             meta.create_dataset("patch_angles", data=PATCH_ANGLES)
             meta.create_dataset("patch_types", data=PATCH_TYPES)
             meta.create_dataset("angle_enabled", data=cfg.three_body_angle.enabled)
+            meta.create_dataset("angle_mode", data=np.bytes_(cfg.three_body_angle.mode))
             meta.create_dataset("angle_form", data=np.bytes_(cfg.three_body_angle.form))
             meta.create_dataset("angle_theta0_deg", data=cfg.three_body_angle.theta0_deg)
             meta.create_dataset("angle_k_angle", data=cfg.three_body_angle.k_angle)
+            if cfg.three_body_angle.mode != "uniform":
+                meta.create_dataset("angle_22_22_k_angle", data=cfg.three_body_angle.angle_22_22.k_angle)
+                meta.create_dataset("angle_22_22_theta0_deg", data=cfg.three_body_angle.angle_22_22.theta0_deg)
+                meta.create_dataset("angle_11_22_k_angle", data=cfg.three_body_angle.angle_11_22.k_angle)
+                meta.create_dataset("angle_11_22_theta0_deg", data=cfg.three_body_angle.angle_11_22.theta0_deg)
+                meta.create_dataset("angle_fallback_k_angle", data=cfg.three_body_angle.fallback.k_angle)
+                meta.create_dataset("angle_fallback_theta0_deg", data=cfg.three_body_angle.fallback.theta0_deg)
+                if cfg.three_body_angle.mode == "bond_type_dynamic_soft":
+                    meta.create_dataset("angle_soft_beta", data=cfg.three_body_angle.dynamic_soft.beta)
+                    meta.create_dataset("angle_soft_w_reference", data=cfg.three_body_angle.dynamic_soft.w_reference)
             meta.create_dataset("n_angle_triplets", data=len(lattice.angle_center))
             lg = self.f.create_group("lattice")
             lattice_fields = ("R0", "sublattice", "bond_i", "bond_j", "delta0", "bond_shift", "bond_kind")
@@ -57,6 +68,8 @@ class H5Writer:
                 lattice_fields = (*lattice_fields, "bond_cell_shift")
             for name in lattice_fields:
                 lg.create_dataset(name, data=getattr(lattice, name))
+            if angle_class is not None:
+                lg.create_dataset("angle_class", data=angle_class)
             for name in (
                 "directed_center",
                 "directed_neighbor",
@@ -166,7 +179,16 @@ class H5Writer:
             "valence_1_var",
             "valence_2_mean",
             "valence_2_var",
+            "valence_1_defect_fraction",
+            "valence_2_defect_fraction",
+            "valence_defect_both_fraction",
             "valence_defect_fraction",
+            "valence_1_hard_degree_mean",
+            "valence_2_hard_degree_mean",
+            "valence_1_hard_defect_fraction",
+            "valence_2_hard_defect_fraction",
+            "valence_hard_defect_both_fraction",
+            "valence_hard_defect_fraction",
             "mean_angle_deg",
             "rms_angle_deviation_deg",
             "max_angle_deviation_deg",
@@ -174,6 +196,29 @@ class H5Writer:
             "angle_distortion_var",
             "angle_distortion_max",
         ]
+        if cfg.three_body_angle.mode != "uniform":
+            names.extend(
+                [
+                    "energy_angle_22_22",
+                    "energy_angle_11_22",
+                    "energy_angle_fallback",
+                    "count_angle_22_22",
+                    "count_angle_11_22",
+                    "count_angle_fallback",
+                ]
+            )
+        if cfg.three_body_angle.mode == "bond_type_dynamic_soft":
+            names.extend(
+                [
+                    "mean_angle_weight_22_22",
+                    "mean_angle_weight_11_22",
+                    "mean_angle_weight_fallback",
+                    "energy_angle_22_22_weighted",
+                    "energy_angle_11_22_weighted",
+                    "energy_angle_fallback_weighted",
+                    "max_direct_angle_torque",
+                ]
+            )
         self.diag_ds = {}
         for name in names:
             if name in diag:
@@ -224,6 +269,12 @@ class H5Writer:
         stored_version = self.f["meta/model_version"][()].decode("utf-8")
         if stored_version != cfg.model.model_version:
             raise ValueError(f"cannot resume: model_version mismatch {stored_version} != {cfg.model.model_version}")
+        old_mode = "uniform"
+        if "meta/angle_mode" in self.f:
+            raw_mode = self.f["meta/angle_mode"][()]
+            old_mode = raw_mode.decode("utf-8") if isinstance(raw_mode, bytes) else str(raw_mode)
+        if old_mode != cfg.three_body_angle.mode:
+            raise ValueError(f"cannot resume: angle_mode mismatch {old_mode} != {cfg.three_body_angle.mode}")
         old_cfg_raw = self.f["meta/config_yaml"][()]
         old_cfg = yaml.safe_load(old_cfg_raw.decode("utf-8") if isinstance(old_cfg_raw, bytes) else old_cfg_raw)
         checks = [
@@ -246,6 +297,7 @@ class H5Writer:
             ("three_body_angle", "form"),
             ("three_body_angle", "theta0_deg"),
             ("three_body_angle", "k_angle"),
+            ("three_body_angle", "mode"),
             ("dynamics", "dt"),
             ("dynamics", "gamma_T"),
             ("dynamics", "gamma_R"),
@@ -253,8 +305,22 @@ class H5Writer:
         ]
         new_cfg = cfg.to_dict()
         for section, key in checks:
-            if old_cfg.get(section, {}).get(key) != new_cfg.get(section, {}).get(key):
+            old_value = old_cfg.get(section, {}).get(key)
+            new_value = new_cfg.get(section, {}).get(key)
+            if section == "three_body_angle" and key == "mode" and old_value is None:
+                old_value = "uniform"
+            if old_value != new_value:
                 raise ValueError(f"cannot resume: config mismatch at {section}.{key}")
+        if cfg.three_body_angle.mode != "uniform":
+            typed_checks = [
+                ("three_body_angle", "angle_22_22"),
+                ("three_body_angle", "angle_11_22"),
+                ("three_body_angle", "fallback"),
+                ("three_body_angle", "dynamic_soft"),
+            ]
+            for section, key in typed_checks:
+                if old_cfg.get(section, {}).get(key) != new_cfg.get(section, {}).get(key):
+                    raise ValueError(f"cannot resume: config mismatch at {section}.{key}")
         if self.f["lattice/R0"].shape != lattice.R0.shape:
             raise ValueError("cannot resume: lattice shape mismatch")
 

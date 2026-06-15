@@ -8,7 +8,7 @@ from .config import SimulationConfig
 from .integrator import wrap_angles
 from .lattice import HoneycombLattice, build_honeycomb
 from .model import compute_energy_force_torque
-from .simulation import initial_state, model_params_from_config
+from .simulation import initial_state, model_params_from_config, static_angle_class_from_config
 
 
 @dataclass
@@ -25,7 +25,7 @@ class RelaxStageResult:
     max_torque: float
 
 
-def compute_with_lattice(lattice: HoneycombLattice, u, theta, p):
+def compute_with_lattice(lattice: HoneycombLattice, u, theta, p, angle_class=None):
     return compute_energy_force_torque(
         u,
         theta,
@@ -38,6 +38,7 @@ def compute_with_lattice(lattice: HoneycombLattice, u, theta, p):
         lattice.angle_sign_a,
         lattice.angle_bond_b,
         lattice.angle_sign_b,
+        angle_class,
     )
 
 
@@ -45,6 +46,7 @@ def relax_state(cfg: SimulationConfig):
     lattice = build_honeycomb(cfg.lattice.nx, cfg.lattice.ny, cfg.lattice.a0, cfg.lattice.boundary)
     u, theta, _, _ = initial_state(cfg, lattice)
     p = model_params_from_config(cfg)
+    angle_class = static_angle_class_from_config(cfg, lattice)
     results: list[RelaxStageResult] = []
     for stage in cfg.relaxation.stages:
         dt = stage.dt_initial
@@ -55,7 +57,7 @@ def relax_state(cfg: SimulationConfig):
         reason = "max_steps"
         converged = False
         for _ in range(stage.max_steps):
-            out = compute_with_lattice(lattice, u, theta, p)
+            out = compute_with_lattice(lattice, u, theta, p, angle_class)
             fn = np.linalg.norm(out["force"], axis=1)
             max_force = float(np.max(fn))
             max_torque = float(np.max(np.abs(out["torque"])))
@@ -76,7 +78,7 @@ def relax_state(cfg: SimulationConfig):
                     theta_trial = old_theta + (dt / cfg.dynamics.gamma_R) * out["torque"]
                     theta_trial = theta_trial.copy()
                     wrap_angles(theta_trial)
-                new_e = float(compute_with_lattice(lattice, u_trial, theta_trial, p)["energy_total"])
+                new_e = float(compute_with_lattice(lattice, u_trial, theta_trial, p, angle_class)["energy_total"])
                 if (not stage.adaptive_backtracking) or new_e <= old_e + 1.0e-12 or dt <= stage.dt_min:
                     u[:] = u_trial
                     theta[:] = theta_trial
@@ -94,7 +96,7 @@ def relax_state(cfg: SimulationConfig):
                     break
             if reason == "dt_min":
                 break
-        out = compute_with_lattice(lattice, u, theta, p)
+        out = compute_with_lattice(lattice, u, theta, p, angle_class)
         results.append(
             RelaxStageResult(
                 name=stage.name,
@@ -109,4 +111,4 @@ def relax_state(cfg: SimulationConfig):
                 max_torque=float(np.max(np.abs(out["torque"]))),
             )
         )
-    return lattice, u, theta, results, compute_with_lattice(lattice, u, theta, p)
+    return lattice, u, theta, results, compute_with_lattice(lattice, u, theta, p, angle_class)

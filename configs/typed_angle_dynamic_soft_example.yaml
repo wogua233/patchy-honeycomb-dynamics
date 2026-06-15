@@ -1,0 +1,65 @@
+lattice:
+  nx: 6
+  ny: 6
+  a0: 1.0
+  boundary: periodic
+model:
+  model_version: patchy_1_2_typed_angle_v4
+  k_s: 20.0
+  k_p: 10.0
+  epsilon_11: 2.0
+  epsilon_22: 2.5
+  epsilon_12: 2.8
+  kappa_mix: 1.0
+  sigma_1: 0.25
+  sigma_2: 0.15
+  r0: 1.175
+  r11: 1.5
+  r22: 0.85
+three_body_angle:
+  enabled: true
+  mode: uniform
+  form: cosine_harmonic
+  theta0_deg: 120.0
+  k_angle: 35.0
+  angle_22_22:
+    theta0_deg: 120.0
+    k_angle: 35
+  angle_11_22:
+    theta0_deg: 120.0
+    k_angle: 25
+  fallback:
+    policy: uniform
+    theta0_deg: 120.0
+    k_angle: 10.0
+  dynamic_soft:
+    beta: 12.0
+    w_reference: 0.5
+    include_weight_derivatives: true
+  collect_angle_histogram: true
+  collect_typed_angle_diagnostics: true
+dynamics:
+  gamma_T: 1.0
+  gamma_R: 0.7
+  kBT: 0.0
+  dt: 5.0e-5
+  n_steps: 100000
+  seed: 123
+initial_condition:
+  displacement_mode: gaussian
+  displacement_std: 1.0e-3
+  orientation_mode: random_uniform
+output:
+  path: results/typed_angle_dynamic_soft_example.h5
+  save_every: 100
+  diagnostics_every: 100
+  checkpoint_every: 1000
+  compression: gzip
+  compression_level: 4
+  progress_every: 100
+  open_visualization_after_run: true
+performance:
+  backend: numba
+  dtype: float64
+analysis:
+  structure_factor_every: 1000

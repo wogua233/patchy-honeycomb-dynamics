@@ -17,11 +17,23 @@ from .lattice import build_honeycomb
 from .loops import LoopAnalysisResult, analyze_22_loops
 from .matching_order import compute_matching_order
 from .model import compute_energy_force_torque
+from .model import angle_class_from_target
 from .relaxation import relax_state
 from .simulation import model_params_from_config
 
 
-def _compute_result(cfg, lattice, u, theta):
+def _angle_class_for_candidate(cfg, lattice, candidate):
+    if cfg.three_body_angle.mode != "bond_type_static":
+        return None
+    return angle_class_from_target(
+        candidate.bond_type_target,
+        lattice.angle_bond_a,
+        lattice.angle_bond_b,
+        fallback_policy=cfg.three_body_angle.fallback.policy,
+    )
+
+
+def _compute_result(cfg, lattice, u, theta, angle_class=None):
     return compute_energy_force_torque(
         u,
         theta,
@@ -34,6 +46,7 @@ def _compute_result(cfg, lattice, u, theta):
         lattice.angle_sign_a,
         lattice.angle_bond_b,
         lattice.angle_sign_b,
+        angle_class,
     )
 
 
@@ -91,11 +104,20 @@ def _write_scalar_group(group, values: dict[str, float | int]) -> None:
         group.create_dataset(key, data=value)
 
 
-def write_candidate_h5(path, cfg, lattice, faces, u, theta, candidate, result, stage_results=None):
+def write_candidate_h5(path, cfg, lattice, faces, u, theta, candidate, result, stage_results=None, angle_class=None):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(path, "w") as f:
         meta = f.create_group("meta")
         meta.create_dataset("config_yaml", data=np.bytes_(cfg.to_yaml()))
+        meta.create_dataset("model_version", data=np.bytes_(cfg.model.model_version))
+        meta.create_dataset("angle_mode", data=np.bytes_(cfg.three_body_angle.mode))
+        if cfg.three_body_angle.mode != "uniform":
+            meta.create_dataset("angle_22_22_k_angle", data=cfg.three_body_angle.angle_22_22.k_angle)
+            meta.create_dataset("angle_22_22_theta0_deg", data=cfg.three_body_angle.angle_22_22.theta0_deg)
+            meta.create_dataset("angle_11_22_k_angle", data=cfg.three_body_angle.angle_11_22.k_angle)
+            meta.create_dataset("angle_11_22_theta0_deg", data=cfg.three_body_angle.angle_11_22.theta0_deg)
+            meta.create_dataset("angle_fallback_k_angle", data=cfg.three_body_angle.fallback.k_angle)
+            meta.create_dataset("angle_fallback_theta0_deg", data=cfg.three_body_angle.fallback.theta0_deg)
         lat = f.create_group("lattice")
         for name in ("R0", "sublattice", "bond_i", "bond_j", "delta0", "bond_shift", "bond_cell_shift", "bond_kind"):
             lat.create_dataset(name, data=getattr(lattice, name))
@@ -112,6 +134,8 @@ def write_candidate_h5(path, cfg, lattice, faces, u, theta, candidate, result, s
         if candidate.kinked_columnar_variant is not None:
             cand.create_dataset("kinked_columnar_variant", data=candidate.kinked_columnar_variant)
             cand.create_dataset("kinked_columnar_phase", data=candidate.kinked_columnar_phase)
+        if angle_class is not None:
+            lat.create_dataset("angle_class", data=angle_class)
         traj = f.create_group("trajectory")
         traj.create_dataset("step", data=np.array([0], dtype=np.int64))
         traj.create_dataset("time", data=np.array([0.0]))
@@ -216,8 +240,9 @@ def build_candidate(config_path: str):
         seed=cfg.dynamics.seed,
     )
     u = np.zeros_like(lattice.R0)
-    result = _compute_result(cfg, lattice, u, cand.theta)
-    write_candidate_h5(cfg.output.path, cfg, lattice, faces, u, cand.theta, cand, result)
+    angle_class = _angle_class_for_candidate(cfg, lattice, cand)
+    result = _compute_result(cfg, lattice, u, cand.theta, angle_class)
+    write_candidate_h5(cfg.output.path, cfg, lattice, faces, u, cand.theta, cand, result, angle_class=angle_class)
     return cfg.output.path
 
 
@@ -242,7 +267,10 @@ def relax_candidate(config_path: str):
         orientation_noise=ic.orientation_noise,
         seed=cfg.dynamics.seed,
     )
-    write_candidate_h5(cfg.output.path, cfg, lattice, faces, u, theta, candidate, result, stage_results=stages)
+    angle_class = _angle_class_for_candidate(cfg, lattice, candidate)
+    if angle_class is not None:
+        result = _compute_result(cfg, lattice, u, theta, angle_class)
+    write_candidate_h5(cfg.output.path, cfg, lattice, faces, u, theta, candidate, result, stage_results=stages, angle_class=angle_class)
     return cfg.output.path
 
 
@@ -253,7 +281,8 @@ def analyze_hex_h5(path: str, output_json: str | None = None):
         faces = enumerate_faces(lattice)
         u = f["trajectory/u"][-1]
         theta = f["trajectory/theta"][-1]
-    result = _compute_result(cfg, lattice, u, theta)
+        angle_class = f["lattice/angle_class"][...] if "lattice/angle_class" in f else None
+    result = _compute_result(cfg, lattice, u, theta, angle_class)
     hcfg = cfg.hex_order
     lcfg = cfg.loop_analysis
     hex_result = compute_hex_order(
@@ -357,7 +386,10 @@ def compare_candidates(scan_config_path: str):
             orientation_noise=cfg.initial_condition.orientation_noise,
             seed=cfg.dynamics.seed,
         )
-        write_candidate_h5(data["output"]["path"], cfg, lattice, faces, u, theta, candidate, result, stage_results=stages)
+        angle_class = _angle_class_for_candidate(cfg, lattice, candidate)
+        if angle_class is not None:
+            result = _compute_result(cfg, lattice, u, theta, angle_class)
+        write_candidate_h5(data["output"]["path"], cfg, lattice, faces, u, theta, candidate, result, stage_results=stages, angle_class=angle_class)
         h = compute_hex_order(
             faces,
             result["W11"],

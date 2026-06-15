@@ -1,0 +1,91 @@
+name: uniform_dynamics_r11_r22_kangle_boundary
+stage: dynamics
+root: ../runs/uniform_dynamics_r11_r22_kangle_boundary
+base_config: default.yaml
+base_overrides:
+  lattice:
+    nx: 24
+    ny: 24
+    a0: 1.0
+    boundary: periodic
+  model:
+    model_version: patchy_1_2_typed_angle_v4
+    k_s: 20.0
+    k_p: 10.0
+    epsilon_11: 2.0
+    epsilon_22: 2.5
+    epsilon_12: 2.8
+    kappa_mix: 1.0
+    sigma_1: 0.25
+    sigma_2: 0.15
+    r0: 1.2
+    r11: 1.30
+    r22: 0.85
+    enforce_physical_ordering: false
+    min_bond_length: 1.0e-8
+  three_body_angle:
+    mode: uniform
+    enabled: true
+    form: cosine_harmonic
+    theta0_deg: 120.0
+    k_angle: 35.0
+    collect_angle_histogram: true
+  dynamics:
+    gamma_T: 1.0
+    gamma_R: 0.7
+    kBT: 0.7
+    dt: 1.0e-4
+    n_steps: 5000000
+    seed: 123
+    integrator: euler_maruyama
+    wrap_angles: true
+  initial_condition:
+    displacement_mode: zero
+    displacement_std: 1.0e-3
+    orientation_mode: random_uniform
+    staggered_columnar_variant: 1
+    staggered_columnar_phase: 1
+    kinked_columnar_variant: 1
+    kinked_columnar_phase: 1
+    plaquette_color: 0
+    matching_seed: 123
+    matching_start_direction: 1
+    long_bond_direction: 0
+    orientation_noise: 0.05
+    theta_mean: 0.0
+    theta_std: 0.05
+  output:
+    path: results/uniform_dynamics_scan.h5
+    save_every: 5000
+    diagnostics_every: 5000
+    checkpoint_every: 50000
+    compression: gzip
+    compression_level: 4
+    store_force_torque: false
+    progress_every: 50000
+    open_visualization_after_run: false
+  performance:
+    backend: numba
+    dtype: float64
+    num_threads: 1
+    fastmath: false
+  analysis:
+    structure_factor_every: 50000
+    coarse_grain_sublattices: true
+    radial_average_bins: 256
+    pattern_detection: false
+seeds: [123]
+initial_conditions: [random_uniform]
+parameters:
+  - name: r11
+    path: model.r11
+    values: [1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
+  - name: r22
+    path: model.r22
+    values: [1.0, 0.9, 0.8, 0.7]
+  - name: k_angle
+    path: three_body_angle.k_angle
+    values: [0.0, 5.0, 10.0, 20.0, 35.0, 50.0]
+  - name: boundary
+    path: lattice.boundary
+    values: [open, periodic]
